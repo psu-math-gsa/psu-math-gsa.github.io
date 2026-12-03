@@ -2,8 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>v0.1.2</title>
+    <title>v0.1.3</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
     <style>
       /* one checkbox per line */
       #sectionBoxes label {
@@ -15,8 +16,8 @@
     </style>
   </head>
   <body>
-    <label for="csvIn">Gradescope CSV:</label>
-    <input type="file" id="csvIn" accept=".csv" /> <br />
+    <label for="csvIn">Gradescope file (.csv or Excel sheet):</label>
+    <input type="file" id="csvIn" accept=".csv,.xlsx,.xls" /> <br />
 
     <label for="assignmentName">Assignment name:</label>
     <input type="text" id="assignmentName" /> <br />
@@ -63,6 +64,9 @@
 
       var separateNames = false;
       var sectionFilter = false;
+
+      // this will eventually be the .csv version of the user's file
+      var rawFile = null;
 
       // Options we'll use when parsing files
       const PARSE_OPTIONS = {
@@ -119,7 +123,32 @@
         status.textContent = "";
         separateNames = false;
         sectionFilter = false;
+        rawFile = null;
         convertBtn.disabled = true;
+      }
+
+      // Convert file to .csv, as needed
+      async function ensureCSV(file) {
+        const extension = file.name.split(".").pop().toLowerCase();
+
+        if (extension == "csv") {
+          return file;
+        } else {
+          const arrayBuffer = await file.arrayBuffer();
+
+          const workbook = XLSX.read(arrayBuffer, {
+            type: "array",
+          });
+
+          // Get the first worksheet
+          const firstSheetName = workbook.SheetNames[0];
+          const worksheet = workbook.Sheets[firstSheetName];
+
+          // Convert worksheet to CSV
+          const csv = XLSX.utils.sheet_to_csv(worksheet);
+
+          return csv;
+        }
       }
 
       // Get header row and sections (if relevant). set name mode.
@@ -256,30 +285,37 @@
       csvIn.addEventListener("change", async () => {
         reset();
         const file = csvIn.files[0];
-        if (!file) return;
-        status.textContent = "Reading header and sections...";
-        const { columns, sections } = await preParse(file);
-        if (columns.includes(COLUMN.first) && columns.includes(COLUMN.last)) {
-          separateNames = true;
-        }
-        if (
-          !columns.includes(COLUMN.email) ||
-          (!separateNames && !columns.includes(COLUMN.name)) ||
-          !columns.includes(COLUMN.score)
-        ) {
-          status.textContent =
-            "File must contain name, email, and score columns.";
+        if (!file) {
           return;
         }
-        if (columns.includes(COLUMN.sections)) {
-          sectionFilter = true;
+        try {
+          rawFile = await ensureCSV(file);
+          status.textContent = "Reading header and sections...";
+          const { columns, sections } = await preParse(rawFile);
+          if (columns.includes(COLUMN.first) && columns.includes(COLUMN.last)) {
+            separateNames = true;
+          }
+          if (
+            !columns.includes(COLUMN.email) ||
+            (!separateNames && !columns.includes(COLUMN.name)) ||
+            !columns.includes(COLUMN.score)
+          ) {
+            status.textContent =
+              "File must contain name, email, and score columns.";
+            return;
+          }
+          if (columns.includes(COLUMN.sections)) {
+            sectionFilter = true;
+          }
+          if (sectionFilter) {
+            sectionSelector.style.display = "block";
+            fillCheckboxes(sectionBoxes, sections);
+          }
+          status.textContent = "";
+          convertBtn.disabled = false;
+        } catch (err) {
+          status.textContent = `Error: ${err.message}`;
         }
-        if (sectionFilter) {
-          sectionSelector.style.display = "block";
-          fillCheckboxes(sectionBoxes, sections);
-        }
-        status.textContent = "";
-        convertBtn.disabled = false;
       });
 
       // Event listener: process files
@@ -305,11 +341,7 @@
         const outputName = `${opts.assignmentName.replace(/[\\/:*?"<>|]/g, "_")}_grades_Canvas.csv`;
         try {
           const sink = blobSink(outputName);
-          const { rowCount, written } = await processFile(
-            csvIn.files[0],
-            opts,
-            sink,
-          );
+          const { rowCount, written } = await processFile(rawFile, opts, sink);
           status.textContent += `Done: wrote ${written} of ${rowCount} rows.`;
         } catch (err) {
           status.textContent = `Error: ${err.message}`;
